@@ -23,7 +23,7 @@ from legged_lab.mdp.commands_cfg import (
 from isaaclab.managers import RewardManager, EventManager
 from isaaclab.utils.buffers import CircularBuffer, DelayBuffer
 import isaacsim.core.utils.torch as torch_utils  # type: ignore
-import os
+from legged_lab.utils.app import simulation_log_options
 
 
 class LocomotionEnv(VecEnv):
@@ -75,9 +75,7 @@ class LocomotionEnv(VecEnv):
             device=self.cfg.device,
             dt=self.cfg.sim.dt,
             render_interval=self.cfg.sim.decimation,
-            log_dir=os.environ.get(
-                "COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab")
-            ),
+            **simulation_log_options(sim_utils.SimulationCfg),
             physx=PhysxCfg(
                 gpu_max_rigid_patch_count=(
                     self.cfg.sim.physx.gpu_max_rigid_patch_count

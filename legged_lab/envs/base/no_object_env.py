@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 import torch
 
 import isaaclab.sim as sim_utils
@@ -13,6 +11,7 @@ from isaaclab.sim.utils import get_current_stage
 from isaaclab.utils.buffers import CircularBuffer
 
 from legged_lab.envs.base.locomotion_env import LocomotionEnv
+from legged_lab.utils.app import simulation_log_options
 from legged_lab.mdp.commands import UniformEEPoseCommandWorldFollowingQuatVel
 from legged_lab.mdp.commands_cfg import UniformEEPoseCommandWorldCfg
 from legged_lab.utils.env_utils.no_object_scene import NoObjectSceneCfg
@@ -61,9 +60,7 @@ class NoObjectEnv(LocomotionEnv):
             device=self.cfg.device,
             dt=self.cfg.sim.dt,
             render_interval=self.cfg.sim.decimation,
-            log_dir=os.environ.get(
-                "COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab")
-            ),
+            **simulation_log_options(sim_utils.SimulationCfg),
             physx=PhysxCfg(
                 gpu_max_rigid_patch_count=(
                     self.cfg.sim.physx.gpu_max_rigid_patch_count

@@ -93,9 +93,9 @@ roll 与 pitch 各取 ±0.20 rad 内 5 个采样点，25 组闭链残差均低�
 在已配置 Isaac Sim 5.1 的 Linux 训练环境，从仓库根目录运行以下命令：
 
 ```bash
-git submodule update --init -- assets/oli/humanoid-description
-source ./setup_env.sh
-python -m legged_lab.scripts.smoke_test --task=oli_phase_1_locomotion --headless --steps=8
+git submodule update --init -- rsl_rl assets/oli/humanoid-description
+source ./setup_env.sh &&
+  python -m legged_lab.scripts.smoke_test --task=oli_phase_1_locomotion --headless --steps=8
 python -m legged_lab.scripts.train_locomotion --task=oli_phase_1_locomotion \
   --headless --num_envs=32 --max_iterations=50 --logger=tensorboard --run_name=oli_phase1_pilot
 ```

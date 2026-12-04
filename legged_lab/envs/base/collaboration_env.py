@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-import os
+from legged_lab.utils.app import simulation_log_options
 
 import numpy as np
 import torch
@@ -67,9 +67,7 @@ class FixedBarCollaborationEnv(VecEnv):
             device=cfg.device,
             dt=cfg.sim.dt,
             render_interval=cfg.sim.decimation,
-            log_dir=os.environ.get(
-                "COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab")
-            ),
+            **simulation_log_options(sim_utils.SimulationCfg),
             physx=PhysxCfg(
                 gpu_max_rigid_patch_count=cfg.sim.physx.gpu_max_rigid_patch_count,
                 enable_external_forces_every_iteration=True,

@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from inspect import signature
 import os
 import sys
 import traceback
 from typing import Any
+
+
+def simulation_log_options(simulation_cfg_type: type) -> dict[str, str]:
+    """Pass the simulation log directory only on IsaacLab builds that accept it."""
+    if "log_dir" not in signature(simulation_cfg_type).parameters:
+        return {}
+    return {"log_dir": os.environ.get("COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab"))}
 
 
 def run_with_simulation_app(simulation_app: Any, entrypoint: Callable[[], None]) -> None:
