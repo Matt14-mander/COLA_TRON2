@@ -5,3 +5,7 @@
 [submodule "rsl_rl"]
 	path = rsl_rl
 	url = https://github.com/Yushi-Du/COLA_rsl_rl.git
+[submodule "oli-description"]
+	path = assets/oli/humanoid-description
+	url = https://github.com/limxdynamics/humanoid-description.git
+	shallow = true
