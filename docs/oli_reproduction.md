@@ -62,4 +62,8 @@ git -C assets/oli/humanoid-description rev-parse HEAD
 | MuJoCo 闭链模型 | `HU_D04_description/xml/HU_D04_01.xml` |
 | 网格和许可证 | `HU_D04_description/meshes/` 和根目录 `LICENSE` |
 
-下载后校验网格引用、USD 分层及完整 MJCF，再开始仿真适配。
+已对固定版本完成本地资产检查：
+
+- URDF 有 31 个可动关节，引用的网格文件齐全，SRDF 可解析。
+- OpenUSD 可以组合顶层 USD 和四个配置层，识别到 `/HU_D04_01/base_link` 下的 articulation root。USD 的 31 个旋转关节与 URDF 同名，腰部 yaw/roll/pitch 各有角度驱动。独立 OpenUSD 未解析 NVIDIA 的 `OmniPBR.mdl` 材质，材质和 PhysX 行为留待 Isaac Sim 内验证。
+- 完整 MJCF 在 MuJoCo 中加载出 31 个执行器、65 个传感器和 6 个等式约束，零控制运行 100 个物理步的状态均为有限值。腰部执行器连接 yaw 和 A/B 轴。Isaac 到 MuJoCo 的适配需要显式处理虚拟腰 roll/pitch 与 A/B 的映射。
