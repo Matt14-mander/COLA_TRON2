@@ -81,6 +81,14 @@ task_registry.register(
 __all__ = []
 
 
+def _oli_phase1_configs():
+    from legged_lab.envs.oli_phase_1_config import make_oli_phase1_configs
+    return make_oli_phase1_configs()
+
+
+task_registry.register_factory("oli_phase_1_locomotion", LocomotionEnv, _oli_phase1_configs)
+
+
 def _sfyg_configs(phase, no_object=False):
     from legged_lab.envs.tron2.config import make_configs
     return make_configs(phase, no_object)
