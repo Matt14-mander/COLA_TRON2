@@ -248,7 +248,7 @@ class LocomotionEnv(VecEnv):
         self.sim.forward()
 
 
-    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
+    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None, physics_observer=None):
 
         delayed_actions = self.action_buffer.compute(actions)
 
@@ -260,11 +260,15 @@ class LocomotionEnv(VecEnv):
         for _ in range(self.cfg.sim.decimation):
             self.sim_step_counter += 1
             self.robot.set_joint_position_target(processed_actions)
+            if physics_observer is not None:
+                physics_observer.before_step()
             self.scene.write_data_to_sim()
 
 
             self.sim.step(render=False)
             self.scene.update(dt=self.physics_dt)
+            if physics_observer is not None:
+                physics_observer.after_step()
 
         if not self.headless:
             self.sim.render()
