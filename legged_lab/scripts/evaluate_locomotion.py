@@ -21,10 +21,19 @@ parser.add_argument(
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
+parser.add_argument("--metrics-dir", type=Path, help="Run the fixed OLI Phase 1 test and write CSV files here.")
+parser.add_argument("--eval-repeats", type=int, default=3, help="Number of fixed-sequence trials in CSV mode.")
 
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if args_cli.metrics_dir is not None:
+    if args_cli.task != "oli_phase_1_locomotion" or args_cli.num_envs not in (None, 1):
+        parser.error("--metrics-dir requires --task=oli_phase_1_locomotion and one environment")
+    if args_cli.eval_repeats < 1:
+        parser.error("--eval-repeats must be positive")
+    if args_cli.seed is None:
+        args_cli.seed = 42
 
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
@@ -63,6 +72,22 @@ def evaluate():
 
     if args_cli.num_envs is not None:
         env_cfg.scene.num_envs = args_cli.num_envs
+    if args_cli.metrics_dir is not None:
+        from legged_lab.terrains import FLAT_TERRAINS_CFG
+        from legged_lab.utils.phase1_metrics import SEGMENTS, SEGMENT_SECONDS
+
+        env_cfg.scene.terrain_generator = FLAT_TERRAINS_CFG.replace(num_rows=1, num_cols=1)
+        env_cfg.scene.max_episode_length_s = len(SEGMENTS) * SEGMENT_SECONDS + 1.0
+        events = env_cfg.domain_rand.events
+        events.physics_material = None
+        events.add_base_mass = None
+        events.randomize_coms_without_inertia = None
+        events.reset_body_link_mass = None
+        events.reset_hand_mass = None
+        events.randomize_joint_gains = None
+        events.reset_base.params.update(pose_range={}, velocity_range={})
+        events.reset_robot_joints.params["position_range"] = (1.0, 1.0)
+        env_cfg.domain_rand.action_delay.enable = False
 
     agent_cfg = update_rsl_rl_cfg(agent_cfg, args_cli)
     env_cfg.scene.seed = agent_cfg.seed
@@ -91,6 +116,14 @@ def evaluate():
     runner.load(resume_path, load_optimizer=False)
 
     policy = runner.get_inference_policy(device=env.device)
+    if args_cli.metrics_dir is not None:
+        from legged_lab.utils.phase1_metrics import run_fixed_phase1
+
+        run_fixed_phase1(
+            env, policy, args_cli.metrics_dir, args_cli.eval_repeats, resume_path, agent_cfg.seed,
+            frame_robot=None if args_cli.headless else frame_robot,
+        )
+        return
 
     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
     export_policy_as_jit(runner.alg.policy, runner.obs_normalizer, path=export_model_dir, filename="policy.pt")

@@ -101,3 +101,16 @@ python -m legged_lab.scripts.train_locomotion --task=oli_phase_1_locomotion \
 ```
 
 预期冒烟输出为 29 动作、1110 actor 观测和 1160 critic 观测。训练试跑覆盖完整 Phase 1 奖励和指令。
+
+训练后，用同一评估入口运行平地定量测试：
+
+```bash
+python -m legged_lab.scripts.evaluate_locomotion \
+  --task=oli_phase_1_locomotion --headless --seed=42 \
+  --load_run=/absolute/path/to/run --checkpoint=model_9999.pt \
+  --eval-repeats=3 --metrics-dir=logs/oli_phase1_eval
+```
+
+每轮包含连续的 9 个四秒片段：站立、前进、后退、横移、转向、降身、原地双手调整、边走边调手、停止。关闭推扰、观测噪声、域随机化和动作延迟。场景内按原环境的非允许接触判定记录跌倒代理，超时单列。倒地自动重置后继续当前序列，异常步的误差在重置前采集，换指令的过渡步也纳入统计。
+
+`phase1_steps.csv` 按物理状态更新后的策略步记录参考值、速度和高度实测值、双手位置误差（m）、朝向误差（deg）以及跌倒/超时标记。`phase1_summary.csv` 汇总各片段和全序列的平均/P95 误差、跌倒数和超时数。速度和高度的定义与训练奖励一致。该模式直接加载 checkpoint，跳过策略导出。

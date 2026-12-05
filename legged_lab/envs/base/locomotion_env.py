@@ -248,7 +248,7 @@ class LocomotionEnv(VecEnv):
         self.sim.forward()
 
 
-    def step(self, actions: torch.Tensor):
+    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
 
         delayed_actions = self.action_buffer.compute(actions)
 
@@ -270,15 +270,20 @@ class LocomotionEnv(VecEnv):
             self.sim.render()
 
         self.episode_length_buf += 1
-        self.command_generator.compute(self.step_dt)
-        self.pose_command_generator.compute(self.step_dt)
+        if set_next_command is None:
+            self.command_generator.compute(self.step_dt)
+            self.pose_command_generator.compute(self.step_dt)
         if "interval" in self.event_manager.available_modes:
             self.event_manager.apply(mode="interval", dt=self.step_dt)
 
         self.reset_buf, self.time_out_buf = self.check_reset()
         reward_buf = self.reward_manager.compute(self.step_dt)
+        if observe_transition is not None:
+            observe_transition(self)
         env_ids = self.reset_buf.nonzero(as_tuple=False).flatten()
         self.reset(env_ids)
+        if set_next_command is not None:
+            set_next_command(self)
 
         actor_obs, critic_obs = self.compute_observations()
         self.extras["observations"] = {"critic": critic_obs}
