@@ -89,6 +89,22 @@ def bar_metrics(axis_world, velocity_before, velocity_after, mass, gravity, exte
     return tilt, reaction
 
 
+def apply_bar_wrench(bar, force_w, torque_w):
+    """Apply a world-frame wrench about the bar COM on either IsaacLab API."""
+    composer = getattr(bar, "instantaneous_wrench_composer", None)
+    if composer is not None:
+        composer.set_forces_and_torques(
+            forces=force_w.unsqueeze(1), torques=torque_w.unsqueeze(1), is_global=True,
+        )
+    else:
+        # Older set_external_force_and_torque only accepts body-local values.
+        # Replace its persistent buffer every physics step, including at zero force.
+        quat_w = bar.data.root_link_quat_w
+        force_b = math_utils.quat_apply_inverse(quat_w, force_w)
+        torque_b = math_utils.quat_apply_inverse(quat_w, torque_w)
+        bar.set_external_force_and_torque(forces=force_b.unsqueeze(1), torques=torque_b.unsqueeze(1))
+
+
 class LowLoadBarProbe:
     def __init__(self, env):
         self.env = env
@@ -116,9 +132,7 @@ class LowLoadBarProbe:
                                   -MAX_HUMAN_FORCE_N, MAX_HUMAN_FORCE_N)
         self.applied_force = force[0]
         torque = torch.linalg.cross(world_lever, force, dim=-1)
-        self.bar.instantaneous_wrench_composer.set_forces_and_torques(
-            forces=force.unsqueeze(1), torques=torque.unsqueeze(1), is_global=True,
-        )
+        apply_bar_wrench(self.bar, force, torque)
 
     def after_step(self):
         bar = self.bar.data
