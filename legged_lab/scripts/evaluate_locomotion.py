@@ -40,6 +40,15 @@ from legged_lab.utils.cli_args import update_rsl_rl_cfg
 from isaaclab_tasks.utils import get_checkpoint_path
 
 
+def frame_robot(env):
+    """Place the viewport near robot 0, including on generated terrain."""
+    x, y, z = env.robot.data.root_pos_w[0].tolist()
+    env.sim.set_camera_view(
+        eye=(x + 3.2, y - 3.8, z + 1.5),
+        target=(x, y, z + 0.2),
+    )
+
+
 def evaluate():
     runner: OnPolicyRunnerEnd2end
     env_class_name = args_cli.task
@@ -60,6 +69,8 @@ def evaluate():
 
     env_class = task_registry.get_task_class(env_class_name)
     env = env_class(env_cfg, args_cli.headless)
+    if not args_cli.headless:
+        frame_robot(env)
 
     log_root_path = os.path.join("logs", agent_cfg.experiment_name)
     log_root_path = os.path.abspath(log_root_path)
@@ -90,12 +101,16 @@ def evaluate():
         keyboard = Keyboard(env)  # noqa:F841
 
     obs, _ = env.get_observations()
+    step = 0
 
     while simulation_app.is_running():
 
         with torch.inference_mode():
             actions = policy(obs)
             obs, _, _, _ = env.step(actions)
+        step += 1
+        if not args_cli.headless and step % 5 == 0:
+            frame_robot(env)
 
 
 if __name__ == "__main__":
