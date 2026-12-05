@@ -138,3 +138,5 @@ python -m legged_lab.scripts.train_oli_phase2 --headless --device=cuda:0 \
 ```
 
 这个单卡入口使用原 COLA 协作 PPO、左固定双手场景和 20 维教师特权尾部。首轮在平地用 0.5 kg 横杆，采样站立及 0.20–0.45 m/s 前向目标。横杆锚点使用实际软限位重置后的 OLI 手位姿。启动检查要求教师 actor/critic 观测宽度为 1310/1360、动作宽度为 29；从 Phase 1 加载基础网络并冻结，只优化零初始化的残差 actor/critic，不加载 Phase 1 优化器。TensorBoard 与 checkpoint 保存在 `logs/oli_phase_2_teacher_fixed_bar/`，每 100 次迭代及正常结束时保存 checkpoint。
+
+训练后使用 `python -m legged_lab.scripts.evaluate_oli_phase2 --headless --checkpoint=/path/to/phase2/model_9999.pt --output-dir=/path/to/eval`。同一 checkpoint 依次用零残差和训练后残差做静止持杆及 0.35 m/s 前向测试，关闭观测噪声、延迟和随机化。每场景从固定姿态独立重置，记录首个终止步后结束该场景。汇总 CSV 包含存活步数、非允许身体接触、杆过低、倾角、人端控制器施力、残差动作峰值和 2 秒后的速度误差。未活到 2 秒时稳态速度栏为空，人端力是仿真控制器施力而非腕部约束合力。

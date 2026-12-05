@@ -789,7 +789,7 @@ class FixedBarCollaborationEnv(VecEnv):
         self.scene.write_data_to_sim()
         self.sim.forward()
 
-    def step(self, actions: torch.Tensor):
+    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
         delayed_actions = self.action_buffer.compute(actions)
         clipped_actions = torch.clamp(
             delayed_actions, -self.clip_actions, self.clip_actions
@@ -811,8 +811,9 @@ class FixedBarCollaborationEnv(VecEnv):
             self.sim.render()
 
         self.episode_length_buf += 1
-        self.command_generator.compute(self.step_dt)
-        self.pose_command_generator.compute(self.step_dt)
+        if set_next_command is None:
+            self.command_generator.compute(self.step_dt)
+            self.pose_command_generator.compute(self.step_dt)
         if self.no_object_mask.any():
             self.command_generator.vel_command_w[self.no_object_mask] = 0.0
             self.command_generator.height_command_b[
@@ -821,9 +822,17 @@ class FixedBarCollaborationEnv(VecEnv):
         if "interval" in self.event_manager.available_modes:
             self.event_manager.apply(mode="interval", dt=self.step_dt)
 
-        self.reset_buf, self.time_out_buf = self.check_reset()
+        if observe_transition is None:
+            self.reset_buf, self.time_out_buf = self.check_reset()
+        else:
+            contact, object_low, self.time_out_buf = self.termination_flags()
+            self.reset_buf = contact | object_low | self.time_out_buf
         reward_buf = self.reward_manager.compute(self.step_dt)
+        if observe_transition is not None:
+            observe_transition(reward_buf, contact, object_low, self.time_out_buf)
         self.reset(self.reset_buf.nonzero(as_tuple=False).flatten())
+        if set_next_command is not None:
+            set_next_command()
 
         actor_obs, privileged_obs = self.compute_observations()
         privileged_key = "teacher" if self._distillation_mode else "critic"
@@ -831,6 +840,10 @@ class FixedBarCollaborationEnv(VecEnv):
         return actor_obs, reward_buf, self.reset_buf, self.extras
 
     def check_reset(self):
+        contact, object_low, timeout = self.termination_flags()
+        return contact | object_low | timeout, timeout
+
+    def termination_flags(self):
         net_contact_forces = self.contact_sensor.data.net_forces_w_history
         ankle_ids, _ = self.robot.find_bodies(
             self.cfg.robot.feet_body_names
@@ -859,7 +872,7 @@ class FixedBarCollaborationEnv(VecEnv):
             dim=1,
         )
         time_out_buf = self.episode_length_buf >= self.max_episode_length
-        return reset_buf | time_out_buf | object_low, time_out_buf
+        return reset_buf, object_low, time_out_buf
 
     def get_observations(self):
         actor_obs, privileged_obs = self.compute_observations()
