@@ -108,6 +108,7 @@ def train(args):
     else:
         frozen = {name: param.detach().clone() for name, param in policy.named_parameters() if not param.requires_grad}
         print(f"[OLI Phase 2] Diagnostics: {runner.diagnostics_path}", flush=True)
+        print(f"[OLI Phase 2] Peak samples: {runner.peaks_path}", flush=True)
 
     dump_yaml(str(run_dir / "params" / "env.yaml"), cfg)
     dump_yaml(str(run_dir / "params" / "agent.yaml"), agent)

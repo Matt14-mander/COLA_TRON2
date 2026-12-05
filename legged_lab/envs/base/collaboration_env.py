@@ -793,7 +793,7 @@ class FixedBarCollaborationEnv(VecEnv):
     def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
         delayed_actions = self.action_buffer.compute(actions)
         if self.action_diagnostics is not None:
-            self.action_diagnostics(delayed_actions, self.clip_actions)
+            self.action_diagnostics(actions, delayed_actions, self.clip_actions)
         clipped_actions = torch.clamp(
             delayed_actions, -self.clip_actions, self.clip_actions
         ).to(self.device)
