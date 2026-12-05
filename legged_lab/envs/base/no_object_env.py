@@ -11,7 +11,7 @@ from isaaclab.sim.utils import get_current_stage
 from isaaclab.utils.buffers import CircularBuffer
 
 from legged_lab.envs.base.locomotion_env import LocomotionEnv
-from legged_lab.utils.app import simulation_log_options
+from legged_lab.utils.app import physx_external_force_options, simulation_log_options
 from legged_lab.mdp.commands import UniformEEPoseCommandWorldFollowingQuatVel
 from legged_lab.mdp.commands_cfg import UniformEEPoseCommandWorldCfg
 from legged_lab.utils.env_utils.no_object_scene import NoObjectSceneCfg
@@ -65,7 +65,7 @@ class NoObjectEnv(LocomotionEnv):
                 gpu_max_rigid_patch_count=(
                     self.cfg.sim.physx.gpu_max_rigid_patch_count
                 ),
-                enable_external_forces_every_iteration=True,
+                **physx_external_force_options(PhysxCfg),
             ),
             physics_material=sim_utils.RigidBodyMaterialCfg(
                 friction_combine_mode="multiply",

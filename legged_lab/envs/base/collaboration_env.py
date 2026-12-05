@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from legged_lab.utils.app import simulation_log_options
+from legged_lab.utils.app import physx_external_force_options, simulation_log_options
 
 import numpy as np
 import torch
@@ -71,7 +71,7 @@ class FixedBarCollaborationEnv(VecEnv):
             **simulation_log_options(sim_utils.SimulationCfg),
             physx=PhysxCfg(
                 gpu_max_rigid_patch_count=cfg.sim.physx.gpu_max_rigid_patch_count,
-                enable_external_forces_every_iteration=True,
+                **physx_external_force_options(PhysxCfg),
             ),
             physics_material=sim_utils.RigidBodyMaterialCfg(
                 friction_combine_mode="multiply",

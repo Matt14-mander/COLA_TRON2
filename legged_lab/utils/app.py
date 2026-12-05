@@ -17,6 +17,13 @@ def simulation_log_options(simulation_cfg_type: type) -> dict[str, str]:
     return {"log_dir": os.environ.get("COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab"))}
 
 
+def physx_external_force_options(physx_cfg_type: type) -> dict[str, bool]:
+    """Enable per-iteration external-force handling when exposed by IsaacLab."""
+    if "enable_external_forces_every_iteration" in signature(physx_cfg_type).parameters:
+        return {"enable_external_forces_every_iteration": True}
+    return {}
+
+
 def run_with_simulation_app(simulation_app: Any, entrypoint: Callable[[], None]) -> None:
     """Run an entry point and terminate Kit without hiding Python failures.
 
