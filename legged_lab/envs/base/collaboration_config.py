@@ -52,6 +52,7 @@ class CollaborationSceneSettingsCfg:
     terrain_type: str = MISSING
     terrain_generator: TerrainGeneratorCfg = None
     max_init_terrain_level: int = 5
+    bar_collision_enabled: bool = True
     height_scanner: HeightScannerCfg = HeightScannerCfg()
 
 

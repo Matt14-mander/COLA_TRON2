@@ -89,6 +89,14 @@ def _oli_phase1_configs():
 task_registry.register_factory("oli_phase_1_locomotion", LocomotionEnv, _oli_phase1_configs)
 
 
+def _oli_phase2_configs():
+    from legged_lab.envs.oli_phase_2_config import make_oli_phase2_configs
+    return make_oli_phase2_configs()
+
+
+task_registry.register_factory("oli_phase_2_teacher_fixed_bar", FixedBarCollaborationEnv, _oli_phase2_configs)
+
+
 def _sfyg_configs(phase, no_object=False):
     from legged_lab.envs.tron2.config import make_configs
     return make_configs(phase, no_object)

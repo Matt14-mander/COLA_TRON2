@@ -43,6 +43,7 @@ from legged_lab.utils.bar_geometry import (
 )
 from legged_lab.utils.env_utils.collaboration_scene import CollaborationSceneCfg
 from legged_lab.utils.mass_observation import noisy_mass_observation
+from legged_lab.utils.bar_wrench import apply_bar_wrench
 
 
 class FixedBarCollaborationEnv(VecEnv):
@@ -599,19 +600,8 @@ class FixedBarCollaborationEnv(VecEnv):
         )
         self.human_effort_elapsed_time += active_bar * self.physics_dt
 
-        wrench_composer = self.carried_bar.instantaneous_wrench_composer
-        wrench_composer.set_forces_and_torques(
-            forces=self.controller_force_w.unsqueeze(1),
-            positions=center_position.unsqueeze(1),
-            is_global=True,
-        )
-        # Isaac Lab 2.3's set kernel overwrites an explicit torque when a force
-        # position is also supplied. Add the independent torque afterwards so
-        # the final body-frame wrench contains both r x F and the yaw torque.
-        wrench_composer.add_forces_and_torques(
-            torques=self.controller_torque_w.unsqueeze(1),
-            is_global=True,
-        )
+        # The controller point is the bar COM. No lever-arm torque is needed.
+        apply_bar_wrench(self.carried_bar, self.controller_force_w, self.controller_torque_w)
 
         callback = getattr(self, "_centered_controller_substep_callback", None)
         if callback is not None:

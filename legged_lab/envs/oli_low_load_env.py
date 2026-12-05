@@ -9,6 +9,7 @@ from isaaclab.utils import math as math_utils
 
 from legged_lab.envs.base.locomotion_env import LocomotionEnv
 from legged_lab.terrains import FLAT_TERRAINS_CFG
+from legged_lab.utils.bar_wrench import apply_bar_wrench
 from legged_lab.utils.env_utils.collaboration_scene import CollaborationSceneCfg
 from legged_lab.utils.env_utils.fixed_bar_attachment import FixedBarAttachmentCfg
 
@@ -95,22 +96,6 @@ def bar_metrics(axis_world, velocity_before, velocity_after, mass, gravity, exte
     tilt = torch.rad2deg(torch.atan2(axis_world[2], torch.linalg.vector_norm(axis_world[:2])))
     reaction = mass * ((velocity_after - velocity_before) / dt - gravity) - external_force
     return tilt, reaction
-
-
-def apply_bar_wrench(bar, force_w, torque_w):
-    """Apply a world-frame wrench about the bar COM on either IsaacLab API."""
-    composer = getattr(bar, "instantaneous_wrench_composer", None)
-    if composer is not None:
-        composer.set_forces_and_torques(
-            forces=force_w.unsqueeze(1), torques=torque_w.unsqueeze(1), is_global=True,
-        )
-    else:
-        # Older set_external_force_and_torque only accepts body-local values.
-        # Replace its persistent buffer every physics step, including at zero force.
-        quat_w = bar.data.root_link_quat_w
-        force_b = math_utils.quat_apply_inverse(quat_w, force_w)
-        torque_b = math_utils.quat_apply_inverse(quat_w, torque_w)
-        bar.set_external_force_and_torque(forces=force_b.unsqueeze(1), torques=torque_b.unsqueeze(1))
 
 
 class LowLoadBarProbe:

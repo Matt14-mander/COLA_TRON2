@@ -66,7 +66,9 @@ class CollaborationSceneCfg(InteractiveSceneCfg):
                     max_angular_velocity=1000.0,
                     max_depenetration_velocity=1.0,
                 ),
-                collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+                collision_props=sim_utils.CollisionPropertiesCfg(
+                    collision_enabled=getattr(config, "bar_collision_enabled", True)
+                ),
                 mass_props=sim_utils.MassPropertiesCfg(mass=bar_config.bar_mass),
                 physics_material=sim_utils.RigidBodyMaterialCfg(
                     friction_combine_mode="multiply",

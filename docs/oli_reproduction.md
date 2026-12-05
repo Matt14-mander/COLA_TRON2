@@ -128,3 +128,13 @@ python -m legged_lab.scripts.evaluate_oli_low_load --headless \
 日志写出 `oli_low_load_steps.csv` 和 `oli_low_load_summary.csv`。杆倾角是杆纵轴相对水平面的仰角。约束力由每个 2.5 ms 物理步的杆质心动量变化减去重力和已知人端外力得到。诊断杆关闭碰撞和阻尼，因此该量是两个抓点施加在杆上的世界系合力估计。两侧反向内力可能抵消，CSV 同时给出各侧锚点间隙，不能将合力当作任何一侧的关节读数。汇总 P95 和峰值基于物理步，包含连接重置后的瞬态。脚触地失稳等触发原环境终止后，该场景提前结束并保留终止步，下一场景独立运行。
 
 带杆模式另写 `oli_low_load_startup.csv`。每场景的第 0 行是重置后、推进物理前的左右锚点间隙、固定侧朝向误差和杆质心速度，力列留空。第 1 至 8 行记录前 20 ms 每个物理步的状态和约束合力估计。使用同一个 checkpoint、seed 和 `--no-bar` 启动第二个进程，复跑相同初始姿态和 0.12 m/s 速度斜坡，但场景没有杆、腕部约束或人端施力。两个进程使用不同的输出目录，比较各自汇总的 `post_2s_actual_vx_mean_m_s` 和 `post_2s_vx_mae_m_s`。
+
+## 启动 OLI Phase 2 残差教师
+
+```bash
+source ./setup_env.sh
+python -m legged_lab.scripts.train_oli_phase2 --headless --device=cuda:0 \
+  --checkpoint=/absolute/path/to/model_9999.pt --num_envs=128 --max_iterations=1000
+```
+
+这个单卡入口使用原 COLA 协作 PPO、左固定双手场景和 20 维教师特权尾部。首轮在平地用 0.5 kg 横杆，采样站立及 0.20–0.45 m/s 前向目标。横杆锚点使用实际软限位重置后的 OLI 手位姿。启动检查要求教师 actor/critic 观测宽度为 1310/1360、动作宽度为 29；从 Phase 1 加载基础网络并冻结，只优化零初始化的残差 actor/critic，不加载 Phase 1 优化器。TensorBoard 与 checkpoint 保存在 `logs/oli_phase_2_teacher_fixed_bar/`，每 100 次迭代及正常结束时保存 checkpoint。
