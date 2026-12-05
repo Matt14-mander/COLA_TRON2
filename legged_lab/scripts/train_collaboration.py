@@ -20,7 +20,7 @@ parser.add_argument(
     required=True,
     help="Train the phase-2 teacher or phase-3 student.",
 )
-parser.add_argument("--robot", choices=("g1", "tron2_sfyg"), default="g1")
+parser.add_argument("--robot", choices=("g1", "tron2_sfyg", "oli"), default="g1")
 parser.add_argument("--num_envs", type=int, default=None)
 parser.add_argument("--seed", type=int, default=None)
 parser.add_argument(
@@ -39,6 +39,11 @@ parser.add_argument(
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if args_cli.robot == "oli":
+    if args_cli.phase != 2:
+        parser.error("OLI static-mix training currently supports --phase=2")
+    if not (args_cli.resume and args_cli.load_run and args_cli.checkpoint):
+        parser.error("OLI Phase 2 requires --resume=True, --load_run and --checkpoint for its Phase 1 backbone")
 
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
@@ -192,7 +197,12 @@ def train():
             global_rank, world_size, no_object_rank_count=args_cli.no_object_rank_count,
             right_fixed_rank_count=args_cli.right_fixed_rank_count,
         )
-        tasks = TASKS[args_cli.phase]
+        if args_cli.robot == "oli":
+            from legged_lab.envs import OLI_PHASE2_STATIC_TASKS
+
+            tasks = OLI_PHASE2_STATIC_TASKS
+        else:
+            tasks = TASKS[args_cli.phase]
     fixed_bar_env_cfg, agent_cfg = task_registry.get_cfgs(tasks["left"])
     right_fixed_env_cfg = task_registry.get_cfgs(tasks["right"])[0] if "right" in tasks else None
     no_object_env_cfg, _ = task_registry.get_cfgs(tasks["no_object"])
@@ -258,6 +268,7 @@ def train():
         args_cli.right_fixed_rank_count,
     )
 
+    frozen = None
     if agent_cfg.resume:
         if "/" in agent_cfg.load_run:
             resume_path = get_checkpoint_path(
@@ -272,11 +283,27 @@ def train():
                 agent_cfg.load_checkpoint,
             )
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-        runner.load(
-            resume_path,
-            load_optimizer=not args_cli.warm_start,
-            reset_iteration=args_cli.warm_start,
-        )
+        if args_cli.robot == "oli":
+            from legged_lab.scripts.train_oli_phase2 import load_frozen_backbone
+
+            if (runner.num_obs, runner.num_privileged_obs, env.num_actions) != (1310, 1360, 29):
+                raise RuntimeError("OLI Phase 2 expects actor=1310, critic=1360 and 29 actions")
+            load_frozen_backbone(runner, resume_path)
+            with torch.inference_mode():
+                obs, _ = env.get_observations()
+                _, initial_residual = runner.alg.policy.actor_forward(obs)
+                if not torch.equal(initial_residual, torch.zeros_like(initial_residual)):
+                    raise RuntimeError("New OLI Phase 2 residual actor must start at zero")
+            frozen = {
+                name: param.detach().clone()
+                for name, param in runner.alg.policy.named_parameters() if not param.requires_grad
+            }
+        else:
+            runner.load(
+                resume_path,
+                load_optimizer=not args_cli.warm_start,
+                reset_iteration=args_cli.warm_start,
+            )
 
     if global_rank == 0:
         os.makedirs(os.path.join(log_dir, "params"), exist_ok=True)
@@ -291,6 +318,17 @@ def train():
         init_at_random_ep_len=True,
     )
     _validate_synchronized_policy(runner)
+    if frozen is not None:
+        unchanged = all(
+            torch.equal(param.detach(), frozen[name])
+            for name, param in runner.alg.policy.named_parameters() if name in frozen
+        )
+        frozen_check = torch.tensor(int(unchanged), device=runner.device, dtype=torch.int32)
+        torch.distributed.all_reduce(frozen_check, op=torch.distributed.ReduceOp.MIN)
+        if not frozen_check.item():
+            raise RuntimeError("The frozen OLI Phase 1 backbone changed during static-mix training")
+        if global_rank == 0:
+            print("[STATIC-MIX] OLI_PHASE1_FROZEN_PASS", flush=True)
 
 
 if __name__ == "__main__":

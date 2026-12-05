@@ -97,6 +97,23 @@ def _oli_phase2_configs():
 task_registry.register_factory("oli_phase_2_teacher_fixed_bar", FixedBarCollaborationEnv, _oli_phase2_configs)
 
 
+def _oli_phase2_static_configs(topology):
+    from legged_lab.envs.oli_phase_2_config import make_oli_phase2_static_configs
+    return make_oli_phase2_static_configs(topology)
+
+
+OLI_PHASE2_STATIC_TASKS = {
+    "left": "oli_phase_2_teacher_left_fixed_bar",
+    "right": "oli_phase_2_teacher_right_fixed_bar",
+    "no_object": "oli_phase_2_teacher_no_object",
+}
+for _topology, _task in OLI_PHASE2_STATIC_TASKS.items():
+    task_registry.register_factory(
+        _task, NoObjectEnv if _topology == "no_object" else FixedBarCollaborationEnv,
+        lambda topology=_topology: _oli_phase2_static_configs(topology),
+    )
+
+
 def _sfyg_configs(phase, no_object=False):
     from legged_lab.envs.tron2.config import make_configs
     return make_configs(phase, no_object)
