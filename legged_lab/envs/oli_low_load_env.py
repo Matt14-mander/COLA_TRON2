@@ -1,6 +1,7 @@
 """Two-hand OLI bar scene running the unmodified Phase 1 observations and actions."""
 
 from copy import copy
+import math
 from types import SimpleNamespace
 
 import torch
@@ -35,7 +36,13 @@ def configure_low_load(cfg, seed):
 
 
 class OliLowLoadEnv(LocomotionEnv):
+    def __init__(self, cfg, headless, *, with_bar=True):
+        self.with_bar = with_bar
+        super().__init__(cfg, headless)
+
     def _create_scene_cfg(self):
+        if not self.with_bar:
+            return super()._create_scene_cfg()
         pose = self.cfg.experiment.pose_trajectory
         x, y, z = pose.left_center_xyz
         # OLI Phase 1 centers were computed at its nominal reset pose. Use
@@ -45,11 +52,12 @@ class OliLowLoadEnv(LocomotionEnv):
                               initial_center_position=(x, 0.0, bar_z))
         self.bar_anchor_offsets = ((0.0, y, 0.0), (0.0, pose.right_center_xyz[1], 0.0))
         w, qx, qy, qz = pose.left_center_quat
+        self.fixed_wrist_rotation = (w, -qx, -qy, -qz)
         scene = copy(self.cfg.scene)
         scene.bar_attachment = FixedBarAttachmentCfg(
             left_wrist_body_name="left_hand_manip", right_wrist_body_name="right_hand_manip",
             left_wrist_position=(0.0, 0.0, 0.0), right_wrist_position=(0.0, 0.0, 0.0),
-            left_wrist_rotation=(w, -qx, -qy, -qz),
+            left_wrist_rotation=self.fixed_wrist_rotation,
             left_bar_position=self.bar_anchor_offsets[0], right_bar_position=self.bar_anchor_offsets[1],
         )
         cfg = CollaborationSceneCfg(scene, bar, self.physics_dt, self.step_dt, fixed_side="left")
@@ -59,7 +67,7 @@ class OliLowLoadEnv(LocomotionEnv):
         return cfg
 
     def reset(self, env_ids):
-        if len(env_ids):
+        if self.with_bar and len(env_ids):
             bar = self.scene["carried_bar"]
             state = bar.data.default_root_state[env_ids].clone()
             state[:, :3] += self.scene.env_origins[env_ids]
@@ -114,14 +122,64 @@ class LowLoadBarProbe:
         self.local_axis = reference.new_tensor([[0.0, 1.0, 0.0]])
         self.human_offset = self.local_axis * (-BAR_LENGTH_M / 2)
         self.anchors = reference.new_tensor(env.bar_anchor_offsets)
+        self.fixed_wrist_rotation = torch.nn.functional.normalize(
+            reference.new_tensor([env.fixed_wrist_rotation]), dim=-1,
+        )
         self.hand_ids, _ = env.robot.find_bodies(["left_hand_manip", "right_hand_manip"], preserve_order=True)
         if len(self.hand_ids) != 2:
             raise RuntimeError("Both OLI hand_manip links must be present")
         self.target_vx = 0.0
         self.substeps = []
+        self.startup = []
+
+    def start_case(self):
+        self.startup.clear()
+
+    def _anchor_errors(self, *, fresh=False):
+        bar = self.bar.data
+        robot = self.env.robot
+        if fresh:
+            # Query PhysX after reset/FK rather than using a link pose cached
+            # at the previous case's final simulation timestamp.
+            self.env.sim.physics_sim_view.update_articulations_kinematic()
+            hands = robot.root_physx_view.get_link_transforms()[0, self.hand_ids]
+            hand_pos = hands[:, :3]
+            left_quat = math_utils.convert_quat(hands[0:1, 3:7], to="wxyz")
+        else:
+            hand_pos = robot.data.body_link_pos_w[0, self.hand_ids]
+            left_quat = robot.data.body_link_quat_w[0, self.hand_ids[:1]]
+        quats = bar.root_link_quat_w.expand(2, -1).contiguous()
+        anchor_world = bar.root_link_pos_w + math_utils.quat_apply(quats, self.anchors)
+        gaps = torch.linalg.vector_norm(hand_pos - anchor_world, dim=-1)
+        fixed_quat = math_utils.quat_mul(left_quat, self.fixed_wrist_rotation)
+        fixed_rot_error = torch.rad2deg(math_utils.quat_error_magnitude(fixed_quat, bar.root_link_quat_w))[0]
+        return gaps, fixed_rot_error
+
+    def _record_startup(self, gaps, fixed_rot_error, reaction=None):
+        bar = self.bar.data
+        left, right = (gaps * 1000.0).tolist()
+        vx, vy, vz = bar.root_com_lin_vel_w[0].tolist()
+        index = len(self.startup)
+        values = [left, right, float(fixed_rot_error), vx, vy, vz]
+        forces = [None] * 4
+        if reaction is not None:
+            forces = [*reaction.tolist(), float(torch.linalg.vector_norm(reaction))]
+            values.extend(forces)
+        if not all(math.isfinite(value) for value in values):
+            raise RuntimeError(f"Non-finite OLI startup measurement at physics step {index}")
+        self.startup.append({
+            "physics_step": index, "time_s": index * self.env.physics_dt,
+            "left_anchor_gap_mm": left, "right_anchor_gap_mm": right,
+            "fixed_rotation_error_deg": float(fixed_rot_error),
+            "bar_com_vx_m_s": vx, "bar_com_vy_m_s": vy, "bar_com_vz_m_s": vz,
+            "constraint_fx_n": forces[0], "constraint_fy_n": forces[1],
+            "constraint_fz_n": forces[2], "constraint_force_norm_n": forces[3],
+        })
 
     def before_step(self):
         bar = self.bar.data
+        if not self.startup:
+            self._record_startup(*self._anchor_errors(fresh=True))
         self.velocity_before = bar.root_com_lin_vel_w[0].clone()
         offset = math_utils.quat_apply(bar.root_link_quat_w, self.human_offset)
         world_lever = bar.root_link_pos_w + offset - bar.root_com_pos_w
@@ -141,11 +199,9 @@ class LowLoadBarProbe:
             axis, self.velocity_before, bar.root_com_lin_vel_w[0], BAR_MASS_KG,
             self.gravity, self.applied_force, self.env.physics_dt,
         )
-        quats = bar.root_link_quat_w.expand(2, -1).contiguous()
-        anchor_world = bar.root_link_pos_w + math_utils.quat_apply(quats, self.anchors)
-        anchor_gap = torch.linalg.vector_norm(
-            self.env.robot.data.body_link_pos_w[0, self.hand_ids] - anchor_world, dim=-1
-        )
+        anchor_gap, fixed_rot_error = self._anchor_errors()
+        if len(self.startup) <= 8:
+            self._record_startup(anchor_gap, fixed_rot_error, reaction)
         self.substeps.append(torch.cat((
             tilt.reshape(1), reaction, torch.linalg.vector_norm(reaction).reshape(1),
             self.applied_force[:1], anchor_gap,
