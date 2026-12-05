@@ -26,9 +26,9 @@ from legged_lab.utils.static_population import (
 class NoObjectEnv(LocomotionEnv):
     """Make a pure-G1 scene observation-compatible with fixed-middle COLA."""
 
-    def __init__(self, cfg, headless):
+    def __init__(self, cfg, headless, *, shared_world=None):
         self._distillation_mode = hasattr(cfg.robot, "student_obs_history_length")
-        super().__init__(cfg, headless)
+        super().__init__(cfg, headless, shared_world=shared_world)
         # The distillation runner routes this static population through the frozen
         # locomotion teacher instead of the collaboration residual teacher.
         # Every sample on this rank is physically object-free.

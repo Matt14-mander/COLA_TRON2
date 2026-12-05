@@ -12,16 +12,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", type=Path, required=True, help="OLI Phase 1 checkpoint, or Phase 2 with --resume-phase2.")
     parser.add_argument("--resume-phase2", action="store_true", help="Resume residual and optimizer state and write per-iteration diagnostics.")
-    parser.add_argument("--num_envs", type=int, default=128)
-    parser.add_argument("--max_iterations", type=int, default=1000)
+    parser.add_argument("--static-mix", action="store_true", help="Train all three OLI populations in one Isaac Sim process.")
+    parser.add_argument("--num_envs", type=int, default=128, help="Total number of environments on this GPU.")
+    parser.add_argument("--max_iterations", type=int)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--run_name", default="oli_phase2_low_load")
+    parser.add_argument("--run_name")
     AppLauncher.add_app_launcher_args(parser)
     args = parser.parse_args()
     if not args.checkpoint.is_file():
         parser.error(f"Checkpoint not found: {args.checkpoint}")
-    if args.num_envs < 1 or args.max_iterations < 1:
+    if args.num_envs < 1 or (args.max_iterations is not None and args.max_iterations < 1):
         parser.error("Environment and iteration counts must be positive")
+    if args.static_mix:
+        if args.resume_phase2:
+            parser.error("--static-mix starts a fresh Phase 2 run from a Phase 1 checkpoint")
+        if args.num_envs < 3:
+            parser.error("--static-mix needs at least one environment in each of its three populations")
     launcher = AppLauncher(args)
     from legged_lab.utils.app import run_with_simulation_app
 
@@ -70,22 +76,54 @@ def load_frozen_backbone(runner, checkpoint, *, resume_phase2=False):
               f"optimizer_lr={runner.alg.learning_rate}", flush=True)
 
 
+def _static_mix_counts(total):
+    """Convert the official 3:3:2 rank split to counts on one GPU."""
+    weights = (3, 3, 2)
+    counts = [total * weight // 8 for weight in weights]
+    by_remainder = sorted(range(3), key=lambda index: (total * weights[index]) % 8, reverse=True)
+    for index in by_remainder[:total - sum(counts)]:
+        counts[index] += 1
+    return counts
+
+
 def train(args):
     import torch
     from isaaclab.utils.io import dump_yaml
     from rsl_rl.runners import OnPolicyRunnerWholePipeResi
 
-    from legged_lab.envs import task_registry
+    from legged_lab.envs import OLI_PHASE2_STATIC_TASKS, task_registry
     from legged_lab.envs.oli_phase_2_config import OLI_PHASE2_TASK
 
-    cfg, agent = task_registry.get_cfgs(OLI_PHASE2_TASK)
-    cfg.scene.num_envs = args.num_envs
-    cfg.scene.seed = agent.seed = args.seed
-    cfg.device = cfg.sim.device = agent.device = args.device
-    agent.max_iterations = args.max_iterations
+    if args.static_mix:
+        from legged_lab.envs.oli_phase_2_mixed_env import OliPhase2MixedEnv
+
+        configs = {}
+        for (topology, task), count in zip(OLI_PHASE2_STATIC_TASKS.items(), _static_mix_counts(args.num_envs)):
+            cfg, agent = task_registry.get_cfgs(task)
+            cfg.scene.num_envs = count
+            configs[topology] = cfg
+        run_name = "oli_phase2_static_mix_1gpu"
+    else:
+        cfg, agent = task_registry.get_cfgs(OLI_PHASE2_TASK)
+        cfg.scene.num_envs = args.num_envs
+        configs = {"low_load": cfg}
+        run_name = "oli_phase2_low_load"
+
+    for cfg in configs.values():
+        cfg.scene.seed = args.seed
+        cfg.device = cfg.sim.device = args.device
+    agent.seed = args.seed
+    agent.device = args.device
+    if args.max_iterations is not None:
+        agent.max_iterations = args.max_iterations
     agent.logger = "tensorboard"
-    agent.run_name = args.run_name
-    env = task_registry.get_task_class(OLI_PHASE2_TASK)(cfg, args.headless)
+    agent.run_name = args.run_name or run_name
+    if args.static_mix:
+        allocation = " ".join(f"{name}={cfg.scene.num_envs}" for name, cfg in configs.items())
+        print(f"[OLI STATIC-MIX] Starting populations {allocation}", flush=True)
+        env = OliPhase2MixedEnv(configs, args.headless)
+    else:
+        env = task_registry.get_task_class(OLI_PHASE2_TASK)(configs["low_load"], args.headless)
 
     suffix = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
     run_dir = Path("logs") / agent.experiment_name / f"{suffix}_{agent.run_name}"
@@ -97,6 +135,8 @@ def train(args):
     runner = runner_type(env, agent.to_dict(), log_dir=str(run_dir), device=env.device)
     if (runner.num_obs, runner.num_privileged_obs, env.num_actions) != (1310, 1360, 29):
         raise RuntimeError("OLI Phase 2 expects actor=1310, critic=1360 and 29 actions")
+    if args.static_mix:
+        print(f"OLI_PHASE2_STATIC_MIX_PASS {allocation} obs=1310 critic=1360 actions=29", flush=True)
     load_frozen_backbone(runner, args.checkpoint, resume_phase2=args.resume_phase2)
     policy = runner.alg.policy
     if not args.resume_phase2:
@@ -105,19 +145,23 @@ def train(args):
             _, initial_residual = policy.actor_forward(obs)
             if not torch.equal(initial_residual, torch.zeros_like(initial_residual)):
                 raise RuntimeError("New Phase 2 residual actor must start at zero")
-    else:
-        frozen = {name: param.detach().clone() for name, param in policy.named_parameters() if not param.requires_grad}
+    frozen = {name: param.detach().clone() for name, param in policy.named_parameters() if not param.requires_grad}
+    if args.resume_phase2:
         print(f"[OLI Phase 2] Diagnostics: {runner.diagnostics_path}", flush=True)
         print(f"[OLI Phase 2] Peak samples: {runner.peaks_path}", flush=True)
 
-    dump_yaml(str(run_dir / "params" / "env.yaml"), cfg)
+    for topology, cfg in configs.items():
+        config_file = f"env_{topology}.yaml" if args.static_mix else "env.yaml"
+        dump_yaml(str(run_dir / "params" / config_file), cfg)
     dump_yaml(str(run_dir / "params" / "agent.yaml"), agent)
     print(f"[OLI Phase 2] Logging to {run_dir}", flush=True)
-    runner.learn(num_learning_iterations=agent.max_iterations, init_at_random_ep_len=False)
+    runner.learn(num_learning_iterations=agent.max_iterations, init_at_random_ep_len=args.static_mix)
+    if any(not torch.equal(param.detach(), frozen[name]) for name, param in policy.named_parameters() if name in frozen):
+        raise RuntimeError("Frozen Phase 1 parameters changed during training")
     if args.resume_phase2:
-        if any(not torch.equal(param.detach(), frozen[name]) for name, param in policy.named_parameters() if name in frozen):
-            raise RuntimeError("Frozen Phase 1 state changed during resume")
         print(f"OLI_PHASE2_DIAGNOSTICS_COMPLETE frozen_unchanged=True csv={runner.diagnostics_path}", flush=True)
+    elif args.static_mix:
+        print(f"OLI_PHASE2_STATIC_MIX_COMPLETE frozen_unchanged=True output={run_dir}", flush=True)
 
 
 if __name__ == "__main__":

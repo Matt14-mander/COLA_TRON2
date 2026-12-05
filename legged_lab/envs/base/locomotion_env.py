@@ -27,7 +27,7 @@ from legged_lab.utils.app import simulation_log_options
 
 
 class LocomotionEnv(VecEnv):
-    def __init__(self, cfg: LocomotionEnvCfg, headless):
+    def __init__(self, cfg: LocomotionEnvCfg, headless, *, shared_world=None):
         self.cfg: LocomotionEnvCfg
 
         self.cfg = cfg
@@ -36,16 +36,13 @@ class LocomotionEnv(VecEnv):
         self.physics_dt = self.cfg.sim.dt
         self.step_dt = self.cfg.sim.decimation * self.cfg.sim.dt
         self.num_envs = self.cfg.scene.num_envs
-        self.seed(cfg.scene.seed)
-
-        sim_cfg = self._create_simulation_cfg()
-        self.sim = SimulationContext(sim_cfg)
-
-        scene_cfg = self._create_scene_cfg()
-
-        self.scene = InteractiveScene(scene_cfg)
-        self.sim.reset()
-
+        if shared_world is None:
+            self.seed(cfg.scene.seed)
+            self.sim = SimulationContext(self._create_simulation_cfg())
+            self.scene = InteractiveScene(self._create_scene_cfg())
+            self.sim.reset()
+        else:
+            self.sim, self.scene = shared_world
 
         self.robot: Articulation = self.scene["robot"]
         self.contact_sensor: ContactSensor = self.scene.sensors["contact_sensor"]
@@ -248,23 +245,24 @@ class LocomotionEnv(VecEnv):
         self.sim.forward()
 
 
-    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None, physics_observer=None):
-
+    def _process_actions(self, actions):
         delayed_actions = self.action_buffer.compute(actions)
-
-        cliped_actions = torch.clip(delayed_actions, -self.clip_actions, self.clip_actions).to(self.device)
-        processed_actions = position_targets(
-            self.robot.data.default_joint_pos, cliped_actions, self.policy_joint_ids, self.action_scale
+        clipped_actions = torch.clip(delayed_actions, -self.clip_actions, self.clip_actions).to(self.device)
+        return position_targets(
+            self.robot.data.default_joint_pos, clipped_actions, self.policy_joint_ids, self.action_scale
         )
 
+    def _write_physics_step(self, joint_targets, physics_observer=None):
+        self.sim_step_counter += 1
+        self.robot.set_joint_position_target(joint_targets)
+        if physics_observer is not None:
+            physics_observer.before_step()
+        self.scene.write_data_to_sim()
+
+    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None, physics_observer=None):
+        processed_actions = self._process_actions(actions)
         for _ in range(self.cfg.sim.decimation):
-            self.sim_step_counter += 1
-            self.robot.set_joint_position_target(processed_actions)
-            if physics_observer is not None:
-                physics_observer.before_step()
-            self.scene.write_data_to_sim()
-
-
+            self._write_physics_step(processed_actions, physics_observer)
             self.sim.step(render=False)
             self.scene.update(dt=self.physics_dt)
             if physics_observer is not None:
@@ -273,6 +271,9 @@ class LocomotionEnv(VecEnv):
         if not self.headless:
             self.sim.render()
 
+        return self._finish_step(observe_transition, set_next_command)
+
+    def _finish_step(self, observe_transition=None, set_next_command=None):
         self.episode_length_buf += 1
         if set_next_command is None:
             self.command_generator.compute(self.step_dt)

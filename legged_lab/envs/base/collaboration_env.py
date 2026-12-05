@@ -47,7 +47,7 @@ from legged_lab.utils.bar_wrench import apply_bar_wrench
 
 
 class FixedBarCollaborationEnv(VecEnv):
-    def __init__(self, cfg, headless):
+    def __init__(self, cfg, headless, *, shared_world=None):
         self._distillation_mode = hasattr(cfg.robot, "student_obs_history_length")
         self.cfg = cfg
         self.headless = headless
@@ -56,7 +56,6 @@ class FixedBarCollaborationEnv(VecEnv):
         self.physics_dt = cfg.sim.dt
         self.step_dt = cfg.sim.decimation * cfg.sim.dt
         self.num_envs = cfg.scene.num_envs
-        self.seed(cfg.scene.seed)
 
         expected_dt = 1.0 / cfg.bar_controller.control_frequency_hz
         if not math.isclose(self.physics_dt, expected_dt, rel_tol=0.0, abs_tol=1.0e-9):
@@ -65,32 +64,13 @@ class FixedBarCollaborationEnv(VecEnv):
                 f"sim dt={self.physics_dt}, requested controller dt={expected_dt}."
             )
 
-        sim_cfg = sim_utils.SimulationCfg(
-            device=cfg.device,
-            dt=cfg.sim.dt,
-            render_interval=cfg.sim.decimation,
-            **simulation_log_options(sim_utils.SimulationCfg),
-            physx=PhysxCfg(
-                gpu_max_rigid_patch_count=cfg.sim.physx.gpu_max_rigid_patch_count,
-                **physx_external_force_options(PhysxCfg),
-            ),
-            physics_material=sim_utils.RigidBodyMaterialCfg(
-                friction_combine_mode="multiply",
-                restitution_combine_mode="multiply",
-                static_friction=1.0,
-                dynamic_friction=1.0,
-            ),
-        )
-        self.sim = SimulationContext(sim_cfg)
-        scene_cfg = CollaborationSceneCfg(
-            config=cfg.scene,
-            bar_config=cfg.bar_controller,
-            physics_dt=self.physics_dt,
-            step_dt=self.step_dt,
-            fixed_side=cfg.fixed_bar_side,
-        )
-        self.scene = InteractiveScene(scene_cfg)
-        self.sim.reset()
+        if shared_world is None:
+            self.seed(cfg.scene.seed)
+            self.sim = SimulationContext(self._simulation_cfg(cfg))
+            self.scene = InteractiveScene(self._scene_cfg(cfg))
+            self.sim.reset()
+        else:
+            self.sim, self.scene = shared_world
 
         self.robot: Articulation = self.scene["robot"]
         self.carried_bar: RigidObject = self.scene["carried_bar"]
@@ -131,6 +111,35 @@ class FixedBarCollaborationEnv(VecEnv):
         if "startup" in self.event_manager.available_modes:
             self.event_manager.apply(mode="startup")
         self.reset(env_ids)
+
+    @staticmethod
+    def _simulation_cfg(cfg):
+        return sim_utils.SimulationCfg(
+            device=cfg.device,
+            dt=cfg.sim.dt,
+            render_interval=cfg.sim.decimation,
+            **simulation_log_options(sim_utils.SimulationCfg),
+            physx=PhysxCfg(
+                gpu_max_rigid_patch_count=cfg.sim.physx.gpu_max_rigid_patch_count,
+                **physx_external_force_options(PhysxCfg),
+            ),
+            physics_material=sim_utils.RigidBodyMaterialCfg(
+                friction_combine_mode="multiply",
+                restitution_combine_mode="multiply",
+                static_friction=1.0,
+                dynamic_friction=1.0,
+            ),
+        )
+
+    @staticmethod
+    def _scene_cfg(cfg):
+        return CollaborationSceneCfg(
+            config=cfg.scene,
+            bar_config=cfg.bar_controller,
+            physics_dt=cfg.sim.dt,
+            step_dt=cfg.sim.decimation * cfg.sim.dt,
+            fixed_side=cfg.fixed_bar_side,
+        )
 
     def init_buffers(self):
         self.extras = {}
@@ -790,29 +799,37 @@ class FixedBarCollaborationEnv(VecEnv):
         self.scene.write_data_to_sim()
         self.sim.forward()
 
-    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
+    def _process_actions(self, actions):
         delayed_actions = self.action_buffer.compute(actions)
         if self.action_diagnostics is not None:
             self.action_diagnostics(actions, delayed_actions, self.clip_actions)
         clipped_actions = torch.clamp(
             delayed_actions, -self.clip_actions, self.clip_actions
         ).to(self.device)
-        processed_actions = position_targets(
+        return position_targets(
             self.robot.data.default_joint_pos, clipped_actions, self.policy_joint_ids, self.action_scale
         )
 
+    def _write_physics_step(self, joint_targets):
+        self.sim_step_counter += 1
+        self.robot.set_joint_position_target(joint_targets)
+        self._update_endpoint_controller()
+        self.scene.write_data_to_sim()
+
+    def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
+        processed_actions = self._process_actions(actions)
         # One controller update per 2.5 ms physics substep: exactly 400 Hz.
         for _ in range(self.cfg.sim.decimation):
-            self.sim_step_counter += 1
-            self.robot.set_joint_position_target(processed_actions)
-            self._update_endpoint_controller()
-            self.scene.write_data_to_sim()
+            self._write_physics_step(processed_actions)
             self.sim.step(render=False)
             self.scene.update(dt=self.physics_dt)
 
         if not self.headless:
             self.sim.render()
 
+        return self._finish_step(observe_transition, set_next_command)
+
+    def _finish_step(self, observe_transition=None, set_next_command=None):
         self.episode_length_buf += 1
         if set_next_command is None:
             self.command_generator.compute(self.step_dt)
