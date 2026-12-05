@@ -140,3 +140,13 @@ python -m legged_lab.scripts.train_oli_phase2 --headless --device=cuda:0 \
 这个单卡入口使用原 COLA 协作 PPO、左固定双手场景和 20 维教师特权尾部。首轮在平地用 0.5 kg 横杆，采样站立及 0.20–0.45 m/s 前向目标。横杆锚点使用实际软限位重置后的 OLI 手位姿。启动检查要求教师 actor/critic 观测宽度为 1310/1360、动作宽度为 29；从 Phase 1 加载基础网络并冻结，只优化零初始化的残差 actor/critic，不加载 Phase 1 优化器。TensorBoard 与 checkpoint 保存在 `logs/oli_phase_2_teacher_fixed_bar/`，每 100 次迭代及正常结束时保存 checkpoint。
 
 训练后使用 `python -m legged_lab.scripts.evaluate_oli_phase2 --headless --checkpoint=/path/to/phase2/model_9999.pt --output-dir=/path/to/eval`。同一 checkpoint 依次用零残差和训练后残差做静止持杆及 0.35 m/s 前向测试，关闭观测噪声、延迟和随机化。每场景从固定姿态独立重置，记录首个终止步后结束该场景。汇总 CSV 包含存活步数、非允许身体接触、杆过低、倾角、人端控制器施力、残差动作峰值和 2 秒后的速度误差。未活到 2 秒时稳态速度栏为空，人端力是仿真控制器施力而非腕部约束合力。
+
+### 从 Phase 2 checkpoint 短跑诊断
+
+```bash
+python -m legged_lab.scripts.train_oli_phase2 --headless --device=cuda:0 \
+  --resume-phase2 --checkpoint=/absolute/path/to/phase2/model_500.pt \
+  --num_envs=128 --max_iterations=12 --seed=42 --run_name=oli_phase2_resume500_diag
+```
+
+该命令恢复残差权重、Adam 状态和保存时的自适应学习率，从第 501 轮开始记录 12 轮。在新的训练目录中，每轮写一行 `phase2_resume_diagnostics.csv`，包含裁剪前残差峰值、延迟后的总动作裁剪分量比例（0–1）、critic 的 rollout 预测值、GAE 回报目标，以及两者的均值、范围、绝对值 P95、峰值和非有限计数。检查点没有保存仿真和随机数状态，因此这是一条从同一优化状态开始的新轨迹，异常不一定在原来的第 504 轮重现。

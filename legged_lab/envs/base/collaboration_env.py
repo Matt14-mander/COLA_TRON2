@@ -51,6 +51,7 @@ class FixedBarCollaborationEnv(VecEnv):
         self._distillation_mode = hasattr(cfg.robot, "student_obs_history_length")
         self.cfg = cfg
         self.headless = headless
+        self.action_diagnostics = None
         self.device = cfg.device
         self.physics_dt = cfg.sim.dt
         self.step_dt = cfg.sim.decimation * cfg.sim.dt
@@ -791,6 +792,8 @@ class FixedBarCollaborationEnv(VecEnv):
 
     def step(self, actions: torch.Tensor, *, observe_transition=None, set_next_command=None):
         delayed_actions = self.action_buffer.compute(actions)
+        if self.action_diagnostics is not None:
+            self.action_diagnostics(delayed_actions, self.clip_actions)
         clipped_actions = torch.clamp(
             delayed_actions, -self.clip_actions, self.clip_actions
         ).to(self.device)
