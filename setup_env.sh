@@ -5,8 +5,9 @@
 
 export COLA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [ ! -f "${COLA_ROOT}/IsaacLab/VERSION" ] || [ ! -f "${COLA_ROOT}/rsl_rl/setup.py" ]; then
-    echo "[setup] missing submodules; run: git submodule update --init --recursive" >&2
+# IsaacLab can be provided by the active Isaac Sim Python environment.
+if [ ! -f "${COLA_ROOT}/rsl_rl/setup.py" ]; then
+    echo "[setup] missing COLA rsl_rl; run: git submodule update --init -- rsl_rl" >&2
     return 1 2>/dev/null || exit 1
 fi
 

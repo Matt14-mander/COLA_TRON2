@@ -19,6 +19,7 @@ parser.add_argument(
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
+parser.add_argument("--sfyg-full-commands", action="store_true", help="Enable the four-axis SFYG ranges after the forward pilot.")
 
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
@@ -51,12 +52,19 @@ def train():
 
     env_cfg, agent_cfg = task_registry.get_cfgs(env_class_name)
     env_class = task_registry.get_task_class(env_class_name)
+    if args_cli.sfyg_full_commands:
+        from legged_lab.envs.tron2.phase_1_base import SFYG_BASE_TASK, use_full_base_commands
+
+        if env_class_name != SFYG_BASE_TASK:
+            raise ValueError("--sfyg-full-commands requires --task=tron2_sfyg_phase_1_base")
+        use_full_base_commands(env_cfg)
 
     if args_cli.num_envs is not None:
         env_cfg.scene.num_envs = args_cli.num_envs
 
     agent_cfg = update_rsl_rl_cfg(agent_cfg, args_cli)
     env_cfg.scene.seed = agent_cfg.seed
+    env_cfg.device = env_cfg.sim.device = agent_cfg.device = args_cli.device
 
     if args_cli.distributed:
         # env reads cfg.device (top-level) for both self.device and sim_cfg.device;

@@ -19,10 +19,13 @@ def description_root():
 
 def make_sfyg_asset():
     from legged_lab.assets.tron2 import make_tron2_asset
+    from legged_lab.assets.tron2.sfyg_isaac import spawn_sfyg
 
     profile = load_profile()
-    return make_tron2_asset(
+    asset = make_tron2_asset(
         description_root(), "SFYG_TRON2A",
         joint_parameters=profile["joint_parameters"],
         base_position=profile["base_position"],
     )
+    asset.spawn.func = spawn_sfyg
+    return asset

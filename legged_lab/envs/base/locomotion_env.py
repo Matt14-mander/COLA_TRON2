@@ -24,9 +24,12 @@ from isaaclab.managers import RewardManager, EventManager
 from isaaclab.utils.buffers import CircularBuffer, DelayBuffer
 import isaacsim.core.utils.torch as torch_utils  # type: ignore
 import os
+from inspect import signature
 
 
 class LocomotionEnv(VecEnv):
+    velocity_command_type = UniformVelocityHeightCommand
+
     def __init__(self, cfg: LocomotionEnvCfg, headless):
         self.cfg: LocomotionEnvCfg
 
@@ -71,13 +74,14 @@ class LocomotionEnv(VecEnv):
     def _create_simulation_cfg(self):
         """Build the phase-1 locomotion simulation."""
 
+        log_options = {}
+        if "log_dir" in signature(sim_utils.SimulationCfg).parameters:
+            log_options["log_dir"] = os.environ.get("COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab"))
         return sim_utils.SimulationCfg(
             device=self.cfg.device,
             dt=self.cfg.sim.dt,
             render_interval=self.cfg.sim.decimation,
-            log_dir=os.environ.get(
-                "COLA_ISAACLAB_LOG_DIR", os.path.abspath("logs/isaaclab")
-            ),
+            **log_options,
             physx=PhysxCfg(
                 gpu_max_rigid_patch_count=(
                     self.cfg.sim.physx.gpu_max_rigid_patch_count
@@ -113,7 +117,7 @@ class LocomotionEnv(VecEnv):
             debug_vis=self.cfg.commands.debug_vis,
             ranges=self.cfg.commands.ranges,
         )
-        return UniformVelocityHeightCommand(cfg=command_cfg, env=self)
+        return self.velocity_command_type(cfg=command_cfg, env=self)
 
     def _create_pose_command_generator(self):
         """Build the randomized phase-1 hand-pose generator."""
@@ -171,7 +175,7 @@ class LocomotionEnv(VecEnv):
         ang_vel = robot.data.root_ang_vel_b
         projected_gravity = robot.data.projected_gravity_b
         command = self.command_generator.command
-        pose_command = self.pose_command_generator.command
+        pose_commands = () if self.pose_command_generator is None else (self.pose_command_generator.command,)
         joint_pos = robot.data.joint_pos - robot.data.default_joint_pos
         joint_vel = robot.data.joint_vel - robot.data.default_joint_vel
         action = self.action_buffer._circular_buffer.buffer[:, -1, :]
@@ -180,7 +184,7 @@ class LocomotionEnv(VecEnv):
 
         current_actor_obs = torch.cat([
             command * self.obs_scales.commands,
-            pose_command,
+            *pose_commands,
             ang_vel * self.obs_scales.ang_vel,
             projected_gravity * self.obs_scales.projected_gravity,
             joint_pos[:, self.policy_joint_ids] * self.obs_scales.joint_pos,
@@ -240,7 +244,8 @@ class LocomotionEnv(VecEnv):
         self.extras["time_outs"] = self.time_out_buf
 
         self.command_generator.reset(env_ids)
-        self.pose_command_generator.reset(env_ids)
+        if self.pose_command_generator is not None:
+            self.pose_command_generator.reset(env_ids)
         self.actor_obs_buffer.reset(env_ids)
         self.critic_obs_buffer.reset(env_ids)
         self.action_buffer.reset(env_ids)
@@ -255,9 +260,7 @@ class LocomotionEnv(VecEnv):
         delayed_actions = self.action_buffer.compute(actions)
 
         cliped_actions = torch.clip(delayed_actions, -self.clip_actions, self.clip_actions).to(self.device)
-        processed_actions = position_targets(
-            self.robot.data.default_joint_pos, cliped_actions, self.policy_joint_ids, self.action_scale
-        )
+        processed_actions = self.action_targets(cliped_actions)
 
         for _ in range(self.cfg.sim.decimation):
             self.sim_step_counter += 1
@@ -273,7 +276,8 @@ class LocomotionEnv(VecEnv):
 
         self.episode_length_buf += 1
         self.command_generator.compute(self.step_dt)
-        self.pose_command_generator.compute(self.step_dt)
+        if self.pose_command_generator is not None:
+            self.pose_command_generator.compute(self.step_dt)
         if "interval" in self.event_manager.available_modes:
             self.event_manager.apply(mode="interval", dt=self.step_dt)
 
@@ -286,6 +290,11 @@ class LocomotionEnv(VecEnv):
         self.extras["observations"] = {"critic": critic_obs}
 
         return actor_obs, reward_buf, self.reset_buf, self.extras
+
+    def action_targets(self, actions):
+        return position_targets(
+            self.robot.data.default_joint_pos, actions, self.policy_joint_ids, self.action_scale
+        )
 
     def check_reset(self):
         net_contact_forces = self.contact_sensor.data.net_forces_w_history
@@ -303,11 +312,13 @@ class LocomotionEnv(VecEnv):
             actor_obs, _ = self.compute_current_observations()
             noise_vec = torch.zeros_like(actor_obs[0])
             noise_scales = self.cfg.noise.noise_scales
-            pose_end = 4 + self.pose_command_generator.command.shape[-1]
+            pose_end = 4
+            if self.pose_command_generator is not None:
+                pose_end += self.pose_command_generator.command.shape[-1]
             joint_start = pose_end + 6
 
 
-            noise_vec[0:pose_end] = 0  # 4+14=18
+            noise_vec[0:pose_end] = 0
             noise_vec[pose_end : pose_end + 3] = noise_scales.ang_vel * self.obs_scales.ang_vel
             noise_vec[pose_end + 3 : joint_start] = noise_scales.projected_gravity * self.obs_scales.projected_gravity
             noise_vec[joint_start : joint_start + self.num_actions] = noise_scales.joint_pos * self.obs_scales.joint_pos
