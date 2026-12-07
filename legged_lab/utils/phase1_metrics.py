@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from legged_lab.utils.oli_phase1_control import OliPhase1Control
+
 
 SEGMENT_SECONDS = 4.0
 # vx, vy, world wz, root height offset from nominal, hand excursion.
@@ -20,6 +22,12 @@ SEGMENTS = (
     ("hands_standing", 0.0, 0.0, 0.0, 0.0, True),
     ("walk_and_move_hands", 0.25, 0.0, 0.0, 0.0, True),
     ("stop", 0.0, 0.0, 0.0, 0.0, False),
+)
+BASE_COMMAND_TEST = (
+    ("stand", 0.0, 0.0, 0.0, 0.0, False),
+    ("crouch_in_place", 0.0, 0.0, 0.0, -0.12, False),
+    ("crouched_forward", 0.20, 0.0, 0.0, -0.12, False),
+    ("stand_up", 0.0, 0.0, 0.0, 0.0, False),
 )
 BASE_FIELDS = ("vx_m_s", "vy_m_s", "wz_rad_s", "height_m")
 ERROR_FIELDS = (
@@ -51,48 +59,49 @@ def summarize(rows, checkpoint, seed):
             values = [row[field] for row in samples]
             result[f"{field}_mean"] = float(np.mean(values))
             result[f"{field}_p95"] = float(np.percentile(values, 95))
+        for field in ("vx_m_s", "height_m"):
+            for kind in ("cmd", "actual"):
+                key = f"{kind}_{field}"
+                result[f"{key}_mean"] = float(np.mean([row[key] for row in samples]))
         summary.append(result)
     return summary
 
 
 class FixedPhase1Evaluation:
-    def __init__(self, env):
+    def __init__(self, env, segments):
         from isaaclab.utils import math as math_utils
 
         self.math = math_utils
+        self.segments = segments
         self.steps_per_segment = round(SEGMENT_SECONDS / env.step_dt)
-        self.total_steps = self.steps_per_segment * len(SEGMENTS)
+        self.total_steps = self.steps_per_segment * len(self.segments)
         self.root_height = env.cfg.scene.robot.init_state.pos[2]
+        self.control = OliPhase1Control(env)
         self.hand_ids, _ = env.robot.find_bodies(
             ["left_hand_manip", "right_hand_manip"], preserve_order=True
         )
         if len(self.hand_ids) != 2:
             raise RuntimeError("Expected both OLI hand_manip bodies")
-        traj = env.cfg.experiment.pose_trajectory
-        self.center_xyz = torch.tensor([traj.left_center_xyz, traj.right_center_xyz], device=env.device)
-        self.center_quat = torch.nn.functional.normalize(
-            torch.tensor([traj.left_center_quat, traj.right_center_quat], device=env.device), dim=1
-        )
         self.hand_offset = torch.tensor([[0.04, 0.0, 0.05], [0.04, 0.0, 0.05]], device=env.device)
 
     def set_command(self, env, step):
         index, offset = divmod(step, self.steps_per_segment)
-        _, vx, vy, wz, height_delta, moving_hands = SEGMENTS[index]
-        base = env.command_generator
-        base.vel_command_b[0] = base.vel_command_b.new_tensor([vx, vy, wz])
-        base.height_command_b[0, 0] = self.root_height + height_delta
+        _, vx, vy, wz, height_delta, moving_hands = self.segments[index]
+        self.control.set_command((vx, vy, wz, self.root_height + height_delta))
+        if not moving_hands:
+            return
 
         # Smooth out and back, with opposite pitch offsets on the two hands.
         phase = offset / max(self.steps_per_segment - 1, 1)
-        excursion = math.sin(math.pi * phase) ** 2 if moving_hands else 0.0
+        excursion = math.sin(math.pi * phase) ** 2
         pose = env.pose_command_generator
-        xyz = self.center_xyz + excursion * self.hand_offset
+        xyz = self.control.center_xyz + excursion * self.hand_offset
         angle = math.radians(12.0) * excursion / 2.0
-        delta = self.center_quat.new_tensor([
+        delta = self.control.center_quat.new_tensor([
             [math.cos(angle), 0.0, math.sin(angle), 0.0],
             [math.cos(angle), 0.0, -math.sin(angle), 0.0],
         ])
-        quat = self.math.quat_mul(delta, self.center_quat)
+        quat = self.math.quat_mul(delta, self.control.center_quat)
         pose.left_xyz[0], pose.right_xyz[0] = xyz
         pose.left_quat[0], pose.right_quat[0] = quat
 
@@ -118,7 +127,7 @@ class FixedPhase1Evaluation:
         index, offset = divmod(step, self.steps_per_segment)
         row = {
             "trial": trial, "step": step + 1, "time_s": (step + 1) * env.step_dt,
-            "segment": SEGMENTS[index][0], "segment_time_s": (offset + 1) * env.step_dt,
+            "segment": self.segments[index][0], "segment_time_s": (offset + 1) * env.step_dt,
         }
         row.update(zip((f"cmd_{field}" for field in BASE_FIELDS), values[:4], strict=True))
         row.update(zip((f"actual_{field}" for field in BASE_FIELDS), values[4:8], strict=True))
@@ -128,8 +137,8 @@ class FixedPhase1Evaluation:
         return row
 
 
-def run_fixed_phase1(env, policy, metrics_dir, repeats, checkpoint, seed, frame_robot=None):
-    evaluation = FixedPhase1Evaluation(env)
+def run_fixed_phase1(env, policy, metrics_dir, repeats, checkpoint, seed, frame_robot=None, *, segments=SEGMENTS):
+    evaluation = FixedPhase1Evaluation(env, segments)
     rows = []
     env_ids = torch.arange(1, device=env.device)
     with torch.inference_mode():
@@ -139,7 +148,7 @@ def run_fixed_phase1(env, policy, metrics_dir, repeats, checkpoint, seed, frame_
             obs, _ = env.get_observations()
             for step in range(evaluation.total_steps):
                 if step % evaluation.steps_per_segment == 0:
-                    name = SEGMENTS[step // evaluation.steps_per_segment][0]
+                    name = segments[step // evaluation.steps_per_segment][0]
                     print(f"[Phase 1 evaluation] trial {trial}/{repeats} {name}", flush=True)
                 obs, _, _, _ = env.step(
                     policy(obs),

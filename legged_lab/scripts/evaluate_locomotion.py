@@ -23,10 +23,28 @@ parser.add_argument("--num_envs", type=int, default=None, help="Number of enviro
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--metrics-dir", type=Path, help="Run the fixed OLI Phase 1 test and write CSV files here.")
 parser.add_argument("--eval-repeats", type=int, default=3, help="Number of fixed-sequence trials in CSV mode.")
+command_mode = parser.add_mutually_exclusive_group()
+command_mode.add_argument(
+    "--base-command", nargs=4, type=float, metavar=("VX", "VY", "WZ", "H"),
+    help="Apply one OLI command for four seconds, with nominal two-hand targets.",
+)
+command_mode.add_argument(
+    "--base-command-test", action="store_true",
+    help="Run stand, crouch in place, crouched forward, and stand up with fixed hand targets.",
+)
 
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
+if (args_cli.base_command is not None or args_cli.base_command_test) and args_cli.metrics_dir is None:
+    parser.error("--base-command and --base-command-test require --metrics-dir")
+if args_cli.base_command is not None:
+    from legged_lab.utils.oli_phase1_control import base_command_values
+
+    try:
+        args_cli.base_command = base_command_values(args_cli.base_command)
+    except ValueError as exc:
+        parser.error(str(exc))
 if args_cli.metrics_dir is not None:
     if args_cli.task != "oli_phase_1_locomotion" or args_cli.num_envs not in (None, 1):
         parser.error("--metrics-dir requires --task=oli_phase_1_locomotion and one environment")
@@ -74,10 +92,16 @@ def evaluate():
         env_cfg.scene.num_envs = args_cli.num_envs
     if args_cli.metrics_dir is not None:
         from legged_lab.terrains import FLAT_TERRAINS_CFG
-        from legged_lab.utils.phase1_metrics import SEGMENTS, SEGMENT_SECONDS
+        from legged_lab.utils.phase1_metrics import BASE_COMMAND_TEST, SEGMENTS, SEGMENT_SECONDS
+
+        segments = BASE_COMMAND_TEST if args_cli.base_command_test else SEGMENTS
+        if args_cli.base_command is not None:
+            vx, vy, wz, height = args_cli.base_command
+            root_height = env_cfg.scene.robot.init_state.pos[2]
+            segments = (("base_command", vx, vy, wz, height - root_height, False),)
 
         env_cfg.scene.terrain_generator = FLAT_TERRAINS_CFG.replace(num_rows=1, num_cols=1)
-        env_cfg.scene.max_episode_length_s = len(SEGMENTS) * SEGMENT_SECONDS + 1.0
+        env_cfg.scene.max_episode_length_s = len(segments) * SEGMENT_SECONDS + 1.0
         events = env_cfg.domain_rand.events
         events.physics_material = None
         events.add_base_mass = None
@@ -122,6 +146,7 @@ def evaluate():
         run_fixed_phase1(
             env, policy, args_cli.metrics_dir, args_cli.eval_repeats, resume_path, agent_cfg.seed,
             frame_robot=None if args_cli.headless else frame_robot,
+            segments=segments,
         )
         return
 
