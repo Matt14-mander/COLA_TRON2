@@ -33,7 +33,7 @@ from legged_lab.envs.g1.phase_3_student_right_fixed_bar_config import (
 )
 from legged_lab.utils.task_registry import task_registry
 from legged_lab.envs.tron2.phase_1_base import (
-    SFYG_BASE_TASK, SfygBaseLocomotionEnv, make_sfyg_base_configs,
+    SFYG_BASE_TASK, SFYG_COLA_TASK, SfygBaseLocomotionEnv, make_sfyg_base_configs,
 )
 
 
@@ -93,6 +93,9 @@ task_registry.register_factory(
     "tron2_sfyg_phase_1_locomotion", LocomotionEnv, lambda: _sfyg_configs(1)
 )
 task_registry.register_factory(SFYG_BASE_TASK, SfygBaseLocomotionEnv, make_sfyg_base_configs)
+task_registry.register_factory(
+    SFYG_COLA_TASK, SfygBaseLocomotionEnv, lambda: make_sfyg_base_configs(cola=True),
+)
 for _phase, _label in ((2, "teacher"), (3, "student")):
     task_registry.register_factory(
         f"tron2_sfyg_phase_{_phase}_{_label}_fixed_bar", FixedBarCollaborationEnv,

@@ -1,4 +1,4 @@
-"""SFYG Phase 1 on flat ground with ten leg actions and a PD-held arm."""
+"""SFYG Phase 1 with ten leg actions and a PD-held arm."""
 
 import torch
 from isaaclab.managers import RewardTermCfg
@@ -8,12 +8,16 @@ from legged_lab.assets.tron2.sfyg import load_profile, make_sfyg_asset
 from legged_lab.envs.base.common_config import LocomotionExperimentCfg, TerminationObservationCfg
 from legged_lab.envs.base.locomotion_config import LocomotionEnvCfg
 from legged_lab.envs.base.locomotion_env import LocomotionEnv
+from legged_lab.envs.base.reward_config import Phase1RewardCfg
 from legged_lab.envs.g1.phase_1_locomotion_config import Phase1LocomotionAgentCfg
 from legged_lab.envs.tron2.config import SFYGRewards
 from legged_lab.mdp.commands import UniformVelocityHeightCommand
-from legged_lab.terrains import FLAT_TERRAINS_CFG
+from legged_lab.terrains import FLAT_TERRAINS_CFG, PHASE1_TERRAINS_CFG
 
 SFYG_BASE_TASK = "tron2_sfyg_phase_1_base"
+SFYG_COLA_TASK = "tron2_sfyg_phase_1_cola"
+SFYG_FEET_PATTERN = "ankle_pitch_[LR]_Link"
+SFYG_KNEE_PATTERN = "knee_[LR]_Link"
 SFYG_LEG_JOINTS = tuple(
     f"{joint}_{side}_Joint"
     for side in ("L", "R")
@@ -66,22 +70,8 @@ def use_full_base_commands(cfg):
     ranges.height = (height - 0.06, height)
 
 
-def make_sfyg_base_configs():
-    profile = load_profile()
-    cfg = LocomotionEnvCfg()
-    cfg.experiment = LocomotionExperimentCfg(
-        termination_observation=TerminationObservationCfg(
-            robot_contact_force_threshold=1.0, feet_contact_force_threshold=0.5, object_min_height=None,
-        ),
-        pose_trajectory=None,
-    )
-    cfg.scene.robot = make_sfyg_asset()
-    cfg.scene.terrain_type = "generator"
+def _configure_pilot(cfg, profile):
     cfg.scene.terrain_generator = FLAT_TERRAINS_CFG.replace(num_rows=1, num_cols=1)
-    cfg.scene.height_scanner.prim_body_name = "base_Link"
-    cfg.robot.policy_joint_names = list(SFYG_LEG_JOINTS)
-    cfg.robot.feet_body_names = list(profile["feet_body_names"])
-    cfg.robot.terminate_contacts_body_names = ["^(?!ankle_pitch_[LR]_Link$).*$"]
     cfg.robot.action_scale = profile["action_scale"]
     cfg.normalization.clip_actions = 5.0
 
@@ -114,7 +104,73 @@ def make_sfyg_base_configs():
     events.reset_robot_joints.params["position_range"] = (1.0, 1.0)
     cfg.domain_rand.action_delay.enable = False
     cfg.noise.add_noise = False
-    agent = Phase1LocomotionAgentCfg(
-        experiment_name=SFYG_BASE_TASK, wandb_project=SFYG_BASE_TASK, save_interval=50,
+
+
+def _configure_cola(cfg, profile):
+    # Keep the released velocity ranges, standing probability and resampling.
+    cfg.scene.terrain_generator = PHASE1_TERRAINS_CFG
+    height = cfg.scene.robot.init_state.pos[2]
+    # SFYG's nominal height is 0.695 m and its flat-foot reach is about 0.707 m.
+    cfg.commands.ranges.height = (height - 0.245, height + 0.005)
+
+    reward = Phase1RewardCfg()
+    for name in (
+        "upper_body_ee_left_quat_reward", "upper_body_ee_right_quat_reward",
+        "upper_body_ee_left_xyz_quat_reward", "upper_body_ee_right_xyz_quat_reward",
+        "joint_deviation_arms", "joint_deviation_waist_yaw",
+        "waist_roll_zero_position_penalty", "waist_roll_position_jitter_penalty",
+    ):
+        setattr(reward, name, None)
+    reward.body_orientation_l2.params["asset_cfg"].body_names = ["base_Link"]
+    reward.undesired_contacts.params["sensor_cfg"].body_names = cfg.robot.terminate_contacts_body_names
+    for name in ("fly", "feet_air_time", "feet_slide", "feet_force", "feet_stumble"):
+        getattr(reward, name).params["sensor_cfg"].body_names = list(profile["feet_body_names"])
+    for name in ("feet_slide", "feet_too_near", "feet_too_far", "feet_orientation"):
+        getattr(reward, name).params["asset_cfg"].body_names = list(profile["feet_body_names"])
+    for name in ("knees_too_near", "knees_too_far"):
+        getattr(reward, name).params["asset_cfg"].body_names = [SFYG_KNEE_PATTERN]
+    for name in ("ankle_action_rate_l2", "ankle_pos_limits"):
+        getattr(reward, name).params["asset_cfg"].joint_names = ["ankle_pitch_[LR]_Joint"]
+    reward.joint_deviation_hip.params["asset_cfg"].joint_names = ["proximal_(roll|yaw)_[LR]_Joint"]
+    cfg.reward = reward
+
+    events = cfg.domain_rand.events
+    events.add_base_mass.params["asset_cfg"].body_names = ["base_Link"]
+    events.randomize_coms_without_inertia.params["asset_cfg"].body_names = ["base_Link"]
+    events.reset_body_link_mass.params["asset_cfg"].body_names = ["proximal_(pitch|roll|yaw)_[LR]_Link"]
+    events.reset_hand_mass.params["asset_cfg"].body_names = ["gripper_base_Link"]
+    events.randomize_joint_gains.params["asset_cfg"].joint_names = list(SFYG_LEG_JOINTS)
+    # Scaling absolute joint angles would displace the nominal +/-pi hip yaw.
+    events.reset_robot_joints.params["position_range"] = (1.0, 1.0)
+
+
+def make_sfyg_base_configs(*, cola=False):
+    profile = load_profile()
+    cfg = LocomotionEnvCfg()
+    cfg.experiment = LocomotionExperimentCfg(
+        termination_observation=TerminationObservationCfg(
+            robot_contact_force_threshold=1.0, feet_contact_force_threshold=0.5, object_min_height=None,
+        ),
+        pose_trajectory=None,
     )
+    cfg.scene.robot = make_sfyg_asset()
+    cfg.scene.terrain_type = "generator"
+    cfg.scene.height_scanner.prim_body_name = "base_Link"
+    cfg.robot.policy_joint_names = list(SFYG_LEG_JOINTS)
+    cfg.robot.feet_body_names = list(profile["feet_body_names"])
+    cfg.robot.terminate_contacts_body_names = [f"^(?!{SFYG_FEET_PATTERN}$).*$"]
+    if cola:
+        _configure_cola(cfg, profile)
+        task = SFYG_COLA_TASK
+    else:
+        _configure_pilot(cfg, profile)
+        task = SFYG_BASE_TASK
+
+    agent = Phase1LocomotionAgentCfg(
+        experiment_name=task, wandb_project=task,
+    )
+    if cola:
+        agent.max_iterations = 10000
+    else:
+        agent.save_interval = 50
     return cfg, agent
