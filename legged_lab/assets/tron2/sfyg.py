@@ -6,6 +6,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 PROFILE_PATH = ROOT / "assets" / "tron2" / "sfyg_profile.json"
+SFYG_LEG_JOINTS = tuple(
+    f"{joint}_{side}_Joint"
+    for side in ("L", "R")
+    for joint in ("proximal_pitch", "proximal_roll", "proximal_yaw", "knee", "ankle_pitch")
+)
+SFYG_COLA_ACTION_SCALE = 0.25
+SFYG_COLA_ACTION_CLIP = 100.0
+SFYG_COLA_HEIGHT_OFFSETS = (-0.245, 0.005)
 
 
 def load_profile():

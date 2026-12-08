@@ -4,7 +4,10 @@ import torch
 from isaaclab.managers import RewardTermCfg
 
 import legged_lab.mdp as mdp
-from legged_lab.assets.tron2.sfyg import load_profile, make_sfyg_asset
+from legged_lab.assets.tron2.sfyg import (
+    SFYG_COLA_ACTION_CLIP, SFYG_COLA_ACTION_SCALE, SFYG_COLA_HEIGHT_OFFSETS,
+    SFYG_LEG_JOINTS, load_profile, make_sfyg_asset,
+)
 from legged_lab.envs.base.common_config import LocomotionExperimentCfg, TerminationObservationCfg
 from legged_lab.envs.base.locomotion_config import LocomotionEnvCfg
 from legged_lab.envs.base.locomotion_env import LocomotionEnv
@@ -18,11 +21,6 @@ SFYG_BASE_TASK = "tron2_sfyg_phase_1_base"
 SFYG_COLA_TASK = "tron2_sfyg_phase_1_cola"
 SFYG_FEET_PATTERN = "ankle_pitch_[LR]_Link"
 SFYG_KNEE_PATTERN = "knee_[LR]_Link"
-SFYG_LEG_JOINTS = tuple(
-    f"{joint}_{side}_Joint"
-    for side in ("L", "R")
-    for joint in ("proximal_pitch", "proximal_roll", "proximal_yaw", "knee", "ankle_pitch")
-)
 
 
 class SfygBaseCommand(UniformVelocityHeightCommand):
@@ -111,7 +109,9 @@ def _configure_cola(cfg, profile):
     cfg.scene.terrain_generator = PHASE1_TERRAINS_CFG
     height = cfg.scene.robot.init_state.pos[2]
     # SFYG's nominal height is 0.695 m and its flat-foot reach is about 0.707 m.
-    cfg.commands.ranges.height = (height - 0.245, height + 0.005)
+    cfg.commands.ranges.height = tuple(height + offset for offset in SFYG_COLA_HEIGHT_OFFSETS)
+    cfg.robot.action_scale = SFYG_COLA_ACTION_SCALE
+    cfg.normalization.clip_actions = SFYG_COLA_ACTION_CLIP
 
     reward = Phase1RewardCfg()
     for name in (
